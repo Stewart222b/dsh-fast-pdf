@@ -1,24 +1,54 @@
-import {
-  getDocument,
-  GlobalWorkerOptions,
-  setLayerDimensions,
-} from "./pdf.mjs";
-import { TextLayerBuilder } from "./pdf_viewer.mjs";
-import { buildTextIndex, buildTextMapping, matchRects } from "./search.mjs";
-import { convertCssToPdfPoint, convertPdfToCssPoint } from "./pdf-viewport.mjs";
-import { destPdfY } from "./outline-active.mjs";
-import { t } from "./i18n.mjs";
+// A host that recognises the page by a token in its own URL (dsh-hub's `?token=`)
+// can only attach that token where its injected script reaches — `fetch`, `XHR`,
+// `<script src>`. `import()` and `new Worker()` accept no request headers, so the
+// URL is the only channel left for a lazily loaded module and for the worker.
+//
+// Resolving a relative specifier drops the referrer's query string, so each
+// sibling is rebuilt with `import.meta.url`'s search and imported dynamically;
+// a plain `import "./pdf.mjs"` would ask for the file with just the page's
+// cookie and be refused. Top-level await keeps the same ordering the static
+// imports had.
+const viewerUrl = new URL(import.meta.url);
 
-GlobalWorkerOptions.workerSrc = new URL(
-  "./pdf.worker.mjs",
-  import.meta.url,
-).toString();
+/**
+ * Absolute URL of a sibling module or asset, carrying this module's own query.
+ * @param name - path relative to this module.
+ * @returns absolute URL string.
+ */
+function siblingUrl(name) {
+  const url = new URL(name, viewerUrl);
+  url.search = viewerUrl.search;
+  return url.href;
+}
 
-const CMAP_URL = new URL("./cmaps/", import.meta.url).toString();
-const FONT_URL = new URL("./standard_fonts/", import.meta.url).toString();
-const WASM_URL = new URL("./wasm/", import.meta.url).toString();
-const ICC_URL = new URL("./iccs/", import.meta.url).toString();
-export const PDF_VIEWER_BUILD = "2026-11-16-reattach-paint-v15";
+const pdfjs = await import(siblingUrl("./pdf.mjs"));
+const { getDocument, GlobalWorkerOptions, setLayerDimensions } = pdfjs;
+const { TextLayerBuilder } = await import(siblingUrl("./pdf_viewer.mjs"));
+// `search.mjs` is both used here and re-exported at the bottom of this file, so
+// it is imported once: two specifiers would instantiate the module twice.
+const search = await import(siblingUrl("./search.mjs"));
+const { buildTextIndex, buildTextMapping, matchRects, searchDocument } = search;
+const { convertCssToPdfPoint, convertPdfToCssPoint } = await import(siblingUrl("./pdf-viewport.mjs"));
+const { destPdfY } = await import(siblingUrl("./outline-active.mjs"));
+const { t } = await import(siblingUrl("./i18n.mjs"));
+const { ViewHistory } = await import(siblingUrl("./history.mjs"));
+
+GlobalWorkerOptions.workerSrc = siblingUrl("./pdf.worker.mjs");
+
+const CMAP_URL = new URL("./cmaps/", viewerUrl).toString();
+const FONT_URL = new URL("./standard_fonts/", viewerUrl).toString();
+const WASM_URL = new URL("./wasm/", viewerUrl).toString();
+const ICC_URL = new URL("./iccs/", viewerUrl).toString();
+
+/**
+ * Whether this module was loaded with host session parameters on its URL.
+ *
+ * `plugin-rev` is this plugin's own cache-busting and says nothing about
+ * identity, so it does not count.
+ */
+const HAS_SESSION = [...viewerUrl.searchParams.keys()].some((key) => !key.startsWith("plugin-"));
+
+export const PDF_VIEWER_BUILD = "2026-12-09-session-params-v17";
 
 export function runtimeDiagnostics(viewer, phase) {
   const port = viewer?.loadingTask?._worker?.port;
@@ -394,6 +424,15 @@ export class PdfViewer {
         standardFontDataUrl: FONT_URL,
         wasmUrl: WASM_URL,
         iccUrl: ICC_URL,
+        // With a host session in play, pdf.js must not fetch the cMap, font and
+        // wasm files from inside the worker: a worker's own `fetch` runs in a
+        // global the host's injected script never touched, so those GETs carry
+        // the page's cookie and nothing else — the same rejection the module
+        // import had. `useWorkerFetch: false` moves every one of them onto the
+        // main thread, where the host's `fetch` wrapper supplies the credential
+        // as headers. The cost is the worker-side ICC path, which needs
+        // `useWorkerFetch` to enable wasm and otherwise just warns.
+        useWorkerFetch: HAS_SESSION ? false : undefined,
         disableAutoFetch: true,
         disableStream: true,
       });
@@ -1788,6 +1827,8 @@ export class PdfViewer {
 
 // The shell half builds the history itself (it owns the back/forward buttons),
 // so the port re-exports it instead of making callers import a second module.
-export { ViewHistory } from "./history.mjs";
+// Re-exporting the binding imported above — rather than `from "./history.mjs"` —
+// keeps the session parameters on the request (see the top of this file).
+export { ViewHistory };
 // The shell half searches the index the viewer builds, so it gets the same entry point.
-export { searchDocument } from "./search.mjs";
+export { searchDocument };

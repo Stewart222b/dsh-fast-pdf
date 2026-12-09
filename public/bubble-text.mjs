@@ -1,4 +1,10 @@
-import { truncateBubblePreview } from "./selection-text.mjs";
+// The shell half loads this file lazily with the page's session parameters on
+// the URL (dsh-hub's `?token=`). Resolving a relative specifier drops the
+// referrer's query string, so `import "./selection-text.mjs"` would request the
+// helper with no token and the host would refuse it. Rebuild the URL instead.
+const helperUrl = new URL("./selection-text.mjs", import.meta.url);
+helperUrl.search = new URL(import.meta.url).search;
+const { truncateBubblePreview } = await import(helperUrl.href);
 
 const streamingNodes = new WeakMap();
 

@@ -94,7 +94,7 @@ window.__ModuleLoader__.load({
      * `body-read` reports, so their absence was evidence about the build, not
      * about the read. One central stamp means no report can omit it again.
      */
-    const BUILD = "2026-11-17-body-read-reports-v16";
+    const BUILD = "2026-12-09-session-params-v17";
     /** Scheme every workspace-file address opens with. */
     const FILE_PREFIX = "dsh-resource://file/";
 
@@ -367,6 +367,48 @@ window.__ModuleLoader__.load({
     // A host plugin refresh can preserve the document and its ES-module cache.
     // Use one revision for this factory, while retaining per-factory deduplication.
     let moduleRevision = Date.now().toString(36);
+
+    /**
+     * Page-level session parameters every asset URL has to carry.
+     *
+     * A host that recognises the page by a token in its own URL (dsh-hub's
+     * `?token=`) can only attach that token where its injected script can reach
+     * — `fetch`, `XHR`, `<script src>`. `import()` and `new Worker()` take no
+     * request headers at all, so a lazily loaded module or the pdf.js worker
+     * asks for its URL with whatever cookie the browser happens to hold: either
+     * no credential (the host redirects to its login page and the module gets
+     * HTML, which the browser rejects as a bad MIME type) or the wrong account's
+     * cookie (the host routes to a backend where `/fast-pdf/` does not exist).
+     * The URL is therefore the only channel left, and the host reads the token
+     * from the query, so it rides on every URL this half hands out.
+     *
+     * Read once per factory: the page URL does not change under a live bundle,
+     * and a host that rotates its token reloads the page anyway.
+     */
+    let sessionParamsCache;
+    function sessionParams() {
+      if (sessionParamsCache !== undefined) return sessionParamsCache;
+      sessionParamsCache = [];
+      try {
+        const page = new URL(globalThis.location?.href ?? document.baseURI);
+        for (const [key, value] of page.searchParams) {
+          // `plugin-*` is the host's own cache-busting, not identity; carrying it
+          // would leak one plugin's revision into every other plugin's URLs.
+          if (!key.startsWith("plugin-")) sessionParamsCache.push([key, value]);
+        }
+      } catch {
+        // A base that will not parse means there is no session to carry.
+      }
+      return sessionParamsCache;
+    }
+
+    /** @param url - absolute or relative URL; @returns the same URL with the page's session parameters. */
+    function withSession(url) {
+      const target = new URL(url);
+      for (const [key, value] of sessionParams()) target.searchParams.set(key, value);
+      return target;
+    }
+
     function moduleAssetUrl(path, base) {
       const url = new URL(assetUrl(path, base));
       url.searchParams.set("plugin-rev", moduleRevision);
@@ -500,7 +542,10 @@ window.__ModuleLoader__.load({
      * @returns absolute URL string.
      */
     function assetUrl(path, base) {
-      return new URL(ASSET_DIR + path, base).toString();
+      // The session parameters go on here too, not only on module URLs: the
+      // stylesheets below are `<link>` elements, and a `<link>` is not one of the
+      // requests a host's injected script can decorate either.
+      return withSession(new URL(ASSET_DIR + path, base)).toString();
     }
 
     /**

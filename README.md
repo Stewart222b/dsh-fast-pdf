@@ -27,6 +27,8 @@ DSH 侧的 PDF 阅读器：默认接管右侧预览里的 `.pdf`，内置 PDF �
 
 **pdf.js 不进 bundle。** `client.js` 只有十几 KB，渲染器在真正打开 PDF 时才 `import()`，页面空转时一个字节都不多付。
 
+**会话参数跟着资产 URL 走。** 如果宿主按页面 URL 上的令牌认人（dsh-hub 就是：`?token=`），注入脚本只能给 `fetch` / `XHR` / `<script src>` 补请求头 —— `import()` 和 `new Worker()` 不接受额外请求头。所以 `moduleAssetUrl()` / `assetUrl()` 把页面上的查询参数（`plugin-*` 除外）带到每个资产 URL 上；`viewer.mjs` 再把它补回每个兄弟模块与 `pdf.worker.mjs`（相对说明符解析会丢掉查询串），并在有会话参数时传 `useWorkerFetch: false`，让 cMap/字体/wasm 由主线程取。没有会话参数的部署（桌面壳、单用户直连）URL 与改动前逐字节一致。细节见 [CHANGELOG](CHANGELOG.md) 的 0.3.2 一节。
+
 ## 文件
 
 | 路径 | 作用 |
@@ -311,7 +313,7 @@ node tests\host-route-live.mjs     # 真的 http 服务 + 真 socket
 node tests\visual-diff.mjs a.png b.png    # 两张同尺寸截图，只回答「变了多少」
 ```
 
-`npm test` 跑十七个：上面五个（`visual-diff.mjs` 除外，它是给人用的比较器，自己那十一条断言在 `visual-diff-test.mjs`）加下面十二个。剩下的三个不在里面——`host-live.mjs` 要一个活着的宿主，`visual-diff.mjs`、`browser/` 那一套要浏览器和截图，都不该拖住一条 `npm test`。第一份是 `pack-manifest.mjs`：它按 npm 的方式读 `files`，再从两个入口走一遍 import 图，问「打包出去的东西到底能不能加载」，见下面「发布」。
+`npm test` 跑十八个：上面五个（`visual-diff.mjs` 除外，它是给人用的比较器，自己那十一条断言在 `visual-diff-test.mjs`）加下面十三个。剩下的三个不在里面——`host-live.mjs` 要一个活着的宿主，`visual-diff.mjs`、`browser/` 那一套要浏览器和截图，都不该拖住一条 `npm test`。第一份是 `pack-manifest.mjs`：它按 npm 的方式读 `files`，再从两个入口走一遍 import 图，问「打包出去的东西到底能不能加载」，见下面「发布」。
 
 ```powershell
 node tests\pack-manifest.mjs       # 发布清单：files 覆盖、locale、图标、详情页、import 图
@@ -323,12 +325,13 @@ node tests\reattach-paint.mjs      # 见上
 node tests\scroll-diagnostics.mjs  # 滚动诊断事件
 node tests\scroll-lookup.mjs       # 按位置反查是第几页
 node tests\search-navigation.mjs   # 查找命中之间怎么跳
+node tests\session-params.mjs      # 会话参数（hub 令牌）跟着资产 URL 走
 node tests\translation-options.mjs # 翻译的目标语言与提示词拼装
 node tests\viewer-reattach.mjs     # 视图器挂起再挂回的状态保留
 node tests\wheel-pinch.mjs         # Ctrl+滚轮：合成器预览、停手提交、暂停队列
 ```
 
-全量跑一遍约 11 秒、99 条 `ok`。**这一轮补的正是这个缺口**：`npm test` 原来只跑三个文件，剩下的十几份里 `wheel-pinch` 早在 resize 预览那一轮就坏了——假 viewer 少了 `previewResize`，断言还停在 `viewer.pinch?.target ?? viewer.zoom`——因为它不在 `npm test` 里，一直没人发现。一条没人跑的命令迟早会烂。
+全量跑一遍约 11 秒、136 条 `ok`。**这一轮补的正是这个缺口**：`npm test` 原来只跑三个文件，剩下的十几份里 `wheel-pinch` 早在 resize 预览那一轮就坏了——假 viewer 少了 `previewResize`，断言还停在 `viewer.pinch?.target ?? viewer.zoom`——因为它不在 `npm test` 里，一直没人发现。一条没人跑的命令迟早会烂。
 
 浏览器那套场景要先有样本。样本全是 `make-samples.mjs` 现搓的，但其中 34 MB 的 `huge.pdf` **不在仓库里**（`.gitignore` 挡着，为了不让 clone 背 34 MB），所以第一次跑之前：
 
@@ -896,7 +899,7 @@ ok  the running page applied this build of the bundle — applied 1s after the l
 一次发版：
 
 ```powershell
-npm test                       # 十七份，其中第一份就是发布清单
+npm test                       # 十八份，其中第一份就是发布清单
 npm pack --dry-run             # 看真实文件列表与体积（当前 281 个文件 / 3.2 MB）
 npm version patch|minor        # 打 tag
 git push --follow-tags
